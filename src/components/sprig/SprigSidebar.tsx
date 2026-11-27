@@ -1,11 +1,11 @@
 'use client';
 import { ShowFacetsToggle } from '@/components/parameters/ShowFacetsToggle';
 
-import { useState, useRef, useEffect, useCallback } from 'react';
+import { useState, useRef, useEffect, useCallback, useMemo } from 'react';
 import { Section, SliderRow, Toggle, GroupHeader, ResetRow, RevertResetRow, ToggleAllSectionsButton, useRememberedScroll, Greyed } from '@/components/parameters/ui';
 import { setShowFacets, useSprigColors, setSprigColors, DEFAULT_SPRIG_COLOR, DEFAULT_SPRIG_BACKGROUND, setSeamsView } from '@/store/view-prefs';
 import { SeamsSelect, SeamSnap } from '@/components/parameters/SeamControls';
-import { asMark, DEFAULT_VIEW } from '@/store/sprig-store';
+import { asMark, DEFAULT_VIEW, selectedIndex, selectedParams } from '@/store/sprig-store';
 import { useSprigDesign } from './sprig-design-context';
 import { SprigAdjust, KeptNote } from './SprigAdjust';
 import { SprigTipsButton } from './SprigTips';
@@ -31,11 +31,12 @@ import { systemFontFound } from '@/lib/sprig-text';
 import { GRAY_INK, type SprigSource } from '@/engine/sprig/relief';
 import { translateMesh } from '@/engine/handle/mesh3';
 import { fitsBox, MIN_PLASTER_BEHIND } from '@/engine/sprig/sprig-generator';
+import { layoutCopies } from '@/engine/sprig/copies-layout';
 import { sprigFromFile } from '@/lib/design-files';
 import {
   sizeLabel, SPRIG_SIZES, SIZE_MENU,
   type SprigParameters, type SprigHeightMode, type SprigMoldSize,
-  sprigFootprint, type SprigBacking, isPictureDrawing, hasText, backingOn, drawingDefaults,
+  sprigFootprint, type SprigBacking, isPictureDrawing, hasText, backingOn, drawingDefaults, copyParams, MAX_COPIES,
   type SprigFont, type SprigTextStyle, type SprigTextPosition,
 } from '@/engine/sprig/sprig-types';
 import type { SprigMeshState } from '@/hooks/use-sprig-meshes';
@@ -96,7 +97,14 @@ export function SprigSidebar({ sprig, tab, onTab, helpOpen, onToggleHelp }: {
   const What = isMark ? 'Mark' : 'Sprig';
   const what = What.toLowerCase();
   const fileType = isMark ? 'mark-settings' : 'sprig-settings';
-  const params = useSprigStore((s) => s.params);
+  // The whole design (all copies) — what is saved — and the selected copy's
+  // settings, which every control below shows and edits (Gary 2026-11-27).
+  const doc = useSprigStore((s) => s.params);
+  const selected = useSprigStore(selectedIndex);
+  const params = useMemo(() => copyParams(doc, selected), [doc, selected]);
+  const multi = !isMark && doc.copyCount > 1;
+  const selectCopy = useSprigStore((s) => s.selectCopy);
+  const setCopyCount = useSprigStore((s) => s.setCopyCount);
   const view = useSprigStore((s) => s.view);
   const settingsName = useSprigStore((s) => s.settingsName);
   const setParam = useSprigStore((s) => s.setParam);
@@ -110,7 +118,7 @@ export function SprigSidebar({ sprig, tab, onTab, helpOpen, onToggleHelp }: {
   const rotateCW = useSprigStore((s) => s.rotateCW);
   /** Text ↺/↻: a quarter turn, kept in −180…180. */
   const turnText = (by: number) =>
-    setParam('textRotation', ((((useSprigStore.getState().params.textRotation + by) % 360) + 540) % 360) - 180);
+    setParam('textRotation', ((((selectedParams(useSprigStore.getState()).textRotation + by) % 360) + 540) % 360) - 180);
   const loadSvg = useSprigStore((s) => s.loadSvg);
   const loadRelief = useSprigStore((s) => s.loadRelief);
   const reset = useSprigStore((s) => s.reset);
@@ -131,7 +139,7 @@ export function SprigSidebar({ sprig, tab, onTab, helpOpen, onToggleHelp }: {
     text: ['textFont', 'textFontName', 'textHeight', 'textStyle', 'textDepth', 'textPosition', 'textGap', 'textOffsetX', 'textOffsetY', 'textRotation', 'drawingOn'],
     backing: ['backing', 'backingThickness', 'backingBorder', 'backingCorner', 'backingEdge'],
     resolution: ['resolution'],
-    moldSize: ['plasterMargin', 'customCavW', 'customCavL', 'customWallH', 'customWallThickness', 'customFlangeWidth', 'plateThickness'],
+    moldSize: ['plasterMargin', 'copyGap', 'customCavW', 'customCavL', 'customWallH', 'customWallThickness', 'customFlangeWidth', 'plateThickness'],
     print: ['shrinkPercent'],
     plaster: ['material'],
     placement: ['onVaseHeight', 'onVaseAngle', 'onVaseTilt', 'onVaseCopies'],
@@ -302,13 +310,13 @@ export function SprigSidebar({ sprig, tab, onTab, helpOpen, onToggleHelp }: {
   // ── Settings files ──
 
   const handleSaveSettings = async () => {
-    const json = JSON.stringify({ app: 'VaseMaker', type: fileType, settings: params }, null, 2);
+    const json = JSON.stringify({ app: 'VaseMaker', type: fileType, settings: doc }, null, 2);
     const name = await ensureNamed(What, design.isUnnamed(settingsName), settingsName, setSettingsName);
     if (!name) return;
     // "DragonFly1 – Sprig.json" / "GM Mark – Mark.json"; the design keeps its own name.
     const chosenName = await saveDesignFile(json, withEnding(name, isMark ? ENDING.mark : ENDING.sprig));
     if (chosenName === null) return;
-    markSaved(params, withoutEnding(chosenName, [ENDING.sprig, ENDING.mark]));
+    markSaved(doc, withoutEnding(chosenName, [ENDING.sprig, ENDING.mark]));
     // A mark has no mold, so no bench sheet.
     if (!m || isMark) return;
     const dim = (n: number) => `${n.toFixed(0)} mm`;
@@ -318,7 +326,7 @@ export function SprigSidebar({ sprig, tab, onTab, helpOpen, onToggleHelp }: {
       identity: [
         { label: 'Design', value: chosenName },
         { label: 'Drawing', value: params.svgName },
-        { label: 'Mold style', value: `Sprig — one-piece open mold, ${sizeLabel(params)}` },
+        { label: 'Mold style', value: `Sprig — one-piece open mold, ${sizeLabel(params)}${multi ? `, ${doc.copyCount} copies ${doc.copyGap} mm apart` : ''}` },
         { label: 'Parts to print', value: 'Plate, plus the size’s wall twice (once ever per size)' },
         { label: 'Saved', value: new Date().toLocaleString() },
       ],
@@ -336,10 +344,12 @@ export function SprigSidebar({ sprig, tab, onTab, helpOpen, onToggleHelp }: {
         ] },
       ],
       keySettings: [
-        { label: 'Finished sprig', value: `${params.width} x ${params.length} mm, ${params.maxHeight} mm high` },
+        ...Array.from({ length: multi ? doc.copyCount : 1 }, (_, i) => {
+          const c = copyParams(doc, i);
+          return { label: multi ? `Copy ${i + 1}` : 'Finished sprig', value: `${c.width} x ${c.length} mm, ${c.maxHeight} mm high, ${modeLabel(c.heightMode)}` };
+        }),
         { label: 'Shrink', value: `${params.shrinkPercent}%` },
         { label: 'Plaster behind', value: `${m.plasterBehind.toFixed(1)} mm` },
-        { label: 'Height', value: modeLabel(params.heightMode) },
         { label: 'Resolution', value: `${params.resolution} mm` },
       ],
     }), chosenName);
@@ -358,7 +368,7 @@ export function SprigSidebar({ sprig, tab, onTab, helpOpen, onToggleHelp }: {
       const loaded = isMark ? asMark(merged) : merged;
       sprigHistory.skipNextRecord();
       useSprigHistory.getState().clear();
-      useSprigStore.setState({ params: loaded, savedParams: loaded, settingsName: withoutEnding(baseName, [ENDING.sprig, ENDING.mark]), carried: null });
+      useSprigStore.setState({ params: loaded, savedParams: loaded, selected: 0, settingsName: withoutEnding(baseName, [ENDING.sprig, ENDING.mark]), carried: null });
     } catch {
       alert(`Not a ${what} design file.`);
     }
@@ -400,8 +410,17 @@ export function SprigSidebar({ sprig, tab, onTab, helpOpen, onToggleHelp }: {
   const est = estimatePlaster(m?.plasterVolumeMm3 ?? 0, params.material);
   const fmt = (n: number) => (n >= 1000 ? `${(n / 1000).toFixed(2)} k` : n.toFixed(0));
   const [footW, footL] = sprigFootprint(params, hasText(params) ? sprig.textSize : null);
-  const sizeFits = (k: Exclude<SprigMoldSize, 'custom'>) =>
-    fitsBox(footW * S, footL * S, SPRIG_SIZES[k].cavW, SPRIG_SIZES[k].cavL, params.plasterMargin);
+  // Copies: their built footprints, laid out as the plate would be.
+  const copySizes = multi && m && m.copyReliefs.length > 1
+    ? m.copyReliefs.map((r) => [r.footW * S, r.footL * S] as [number, number]) : null;
+  const sizeFits = (k: Exclude<SprigMoldSize, 'custom'>) => copySizes
+    ? layoutCopies(copySizes, doc.copyGap, { cavW: SPRIG_SIZES[k].cavW, cavL: SPRIG_SIZES[k].cavL, margin: params.plasterMargin }).fits
+    : fitsBox(footW * S, footL * S, SPRIG_SIZES[k].cavW, SPRIG_SIZES[k].cavL, params.plasterMargin);
+  // The selected copy's own relief and warnings (one copy: the mold's).
+  const selRelief = m ? (multi ? m.copyReliefs[selected] ?? m.relief : m.relief) : null;
+  const selNotes = m ? (multi ? [...m.notes, ...(m.copyNotes[selected] ?? [])] : m.notes) : [];
+  /** Other copies with something to look at, for the line under the copy buttons. */
+  const otherIssues = multi && m ? m.copyReliefs.map((r, i) => (i !== selected && (r.thinSpots > 0 || r.pieces !== 1 || (m.copyNotes[i]?.length ?? 0) > 0) ? i + 1 : 0)).filter(Boolean) : [];
   // Not enough room for the plaster round and behind the sprig: said in the
   // Mold Size section, naming the setting to raise and what to (Gary, 2026-11-01).
   const roomNotes: string[] = [];
@@ -412,11 +431,13 @@ export function SprigSidebar({ sprig, tab, onTab, helpOpen, onToggleHelp }: {
     const shortW = needW - m.box.cavW, shortL = needL - m.box.cavL;
     if (shortW > 1e-6 || shortL > 1e-6) {
       const fit = SIZE_MENU.find(sizeFits);
-      let t = `Not enough room for ${margin} mm of Plaster Margin round the sprig (${m.masterW.toFixed(0)} × ${m.masterL.toFixed(0)} mm printed). `;
+      let t = multi
+        ? `Not enough room for ${margin} mm of Plaster Margin round the ${doc.copyCount} copies (${m.masterW.toFixed(0)} × ${m.masterL.toFixed(0)} mm printed, laid out ${doc.copyGap} mm apart). `
+        : `Not enough room for ${margin} mm of Plaster Margin round the sprig (${m.masterW.toFixed(0)} × ${m.masterL.toFixed(0)} mm printed). `;
       if (custom) {
         const ups = [shortW > 1e-6 && `Inside Width to ${upTo(needW, SPRIG_PARAMS.customCavW.step)} mm`,
           shortL > 1e-6 && `Inside Length to ${upTo(needL, SPRIG_PARAMS.customCavL.step)} mm`].filter(Boolean);
-        t += `Raise ${ups.join(' and ')}, lower Plaster Margin, or make the sprig smaller.`;
+        t += `Raise ${ups.join(' and ')}, lower Plaster Margin, or make the ${multi ? 'copies' : 'sprig'} smaller.`;
       } else {
         const by = [shortW > 1e-6 && `${shortW.toFixed(1)} mm too narrow`, shortL > 1e-6 && `${shortL.toFixed(1)} mm too short`].filter(Boolean);
         t += `This size is ${by.join(' and ')}. ${fit ? `${SPRIG_SIZES[fit].label} fits it` : 'Choose Custom and raise Inside Width / Length'}, or lower Plaster Margin.`;
@@ -435,7 +456,7 @@ export function SprigSidebar({ sprig, tab, onTab, helpOpen, onToggleHelp }: {
   const backingOnUI = params.backing !== 'none' && params.backingThickness > 0;
   // Warnings with a control in Adjust are shown there, above it.
   const warnings = [...(sprig.error ? [sprig.error] : []), ...(svgError ? [svgError] : []),
-    ...(m?.notes ?? []).filter((n) => n.kind === 'cutText').map((n) => n.text)];
+    ...selNotes.filter((n) => n.kind === 'cutText').map((n) => n.text)];
 
   return (
     <div data-sidebar className="w-80 h-full bg-[var(--bg-panel)] border-r border-[var(--border-color)] flex flex-col shrink-0">
@@ -497,13 +518,41 @@ export function SprigSidebar({ sprig, tab, onTab, helpOpen, onToggleHelp }: {
           </div>
           <SaveNote>Saves this {what} only.</SaveNote>
           <RevertResetRow
-            canRevert={!!savedParams && savedParams !== params}
+            canRevert={!!savedParams && savedParams !== doc}
             onRevert={revertToSaved}
             revertTitle="Put everything back to the last Save Design / Load Design, drawing included. Undoable with ↶"
-            resetLabel="Reset All Settings"
+            resetLabel={multi ? `Reset Copy ${selected + 1}` : 'Reset All Settings'}
             onReset={reset}
-            resetTitle={`Every ${what} setting back to its default — a dot on a section's title shows which have changed. Keeps your drawing, its size and which way it faces. A relief STL goes back to its settings as loaded, and a Photo depth photo keeps Photo depth. Undoable with ↶`}
+            resetTitle={multi ? `Copy ${selected + 1}'s own settings back to their defaults; the other copies, the drawing, the mold and the copies themselves are kept. Undoable with ↶` : `Every ${what} setting back to its default — a dot on a section's title shows which have changed. Keeps your drawing, its size and which way it faces. A relief STL goes back to its settings as loaded, and a Photo depth photo keeps Photo depth. Undoable with ↶`}
           />
+
+          {/* Copies (Gary 2026-11-27): 1–4 versions of the drawing on one plate,
+              each with its own settings — the buttons pick which one the
+              controls below edit. */}
+          {!isMark && <div className="border-t-[3px] border-[#555] pt-2">
+            <SliderRow label="Copies" value={doc.copyCount} min={1} max={MAX_COPIES} step={1}
+              tooltip="Versions of this drawing on one plate, for one pour. A new copy starts as a duplicate of the selected one; then pick it below and change anything"
+              onChange={(v) => setCopyCount(v)} />
+            {multi && <>
+              <div className="flex gap-1 items-center mb-1">
+                <span className="text-xs text-[var(--text-secondary)] w-24 shrink-0" title="The controls below change this copy only">Editing copy</span>
+                {Array.from({ length: doc.copyCount }, (_, i) => (
+                  <button key={i} onClick={() => selectCopy(i)} title={`Edit copy ${i + 1} (also: click it on the plate)`}
+                    className={`flex-1 py-1 text-xs rounded border transition-colors ${selected === i ? 'bg-[var(--accent)] border-[var(--accent)] text-white' : 'bg-[var(--bg-secondary)] border-[var(--border-color)] hover:bg-[var(--border-color)] text-[var(--text-secondary)]'}`}>
+                    {i + 1}
+                  </button>
+                ))}
+              </div>
+              <p className="text-[10px] leading-snug text-[var(--text-secondary)] px-0.5">
+                Everything below is copy {selected + 1}&apos;s, except the drawing, On Vase placement, Resolution, Mold Size, Print and Plaster Estimate, which all copies share. On Vase and the vase&apos;s Sprig texture use copy 1.
+              </p>
+              {otherIssues.length > 0 && (
+                <p className="text-[10px] leading-snug text-amber-300 px-0.5 mt-1">
+                  Copy {otherIssues.join(', copy ')} {otherIssues.length === 1 ? 'has' : 'have'} warnings — select {otherIssues.length === 1 ? 'it' : 'one'} to see.
+                </p>
+              )}
+            </>}
+          </div>}
 
           {/* STL exports — a mark has no mold of its own */}
           {!isMark && <div className="border-t-[3px] border-[#555] pt-2 flex flex-col gap-2">
@@ -607,7 +656,7 @@ export function SprigSidebar({ sprig, tab, onTab, helpOpen, onToggleHelp }: {
               ))}
               {params.heightMode === 'photoDepth' && <PhotoDepthStatusLine onTurnOn={() => void askPhotoDepth(false)} />}
               {/* Every adjustment, each with its warning (SprigAdjust.tsx) */}
-              <SprigAdjust params={params} defaults={base} relief={m?.relief ?? null} notes={m?.notes ?? []}
+              <SprigAdjust params={params} defaults={base} relief={selRelief} notes={selNotes}
                 isMark={isMark} textSize={hasText(params) ? sprig.textSize : null}
                 setParam={setParam} setParams={setParams} setWidth={setWidth} setLength={setLength} />
             </div>
@@ -845,7 +894,7 @@ export function SprigSidebar({ sprig, tab, onTab, helpOpen, onToggleHelp }: {
                 {sl('textRotation', 'Text Angle', '°', 'Turn the text to any angle, clockwise (+) or counter-clockwise (−), as seen from above. The drawing\'s Rotate does not turn the text')}
                 <Toggle label="Show Drawing" checked={params.drawingOn} onChange={(v) => setParam('drawingOn', v)}
                   tooltip="Off = the text alone, with no drawing" />
-                {!isMark && m && params.textStyle === 'raised' && !backingOn(params) && m.relief.pieces > 1 && (
+                {!isMark && selRelief && params.textStyle === 'raised' && !backingOn(params) && selRelief.pieces > 1 && (
                   <p className="text-[10px] leading-snug text-[var(--text-secondary)] px-0.5">
                     Separate letters cast as separate pieces. A Plaque or Outline backing joins them, or use a Script font.
                   </p>
@@ -887,14 +936,14 @@ export function SprigSidebar({ sprig, tab, onTab, helpOpen, onToggleHelp }: {
               <>
                 {m && params.backing === 'outline' && backingOnUI && (
                   <p className="text-[10px] leading-snug text-[var(--text-secondary)] px-0.5">
-                    {m.relief.bridgedGap > 0
-                      ? `The sheet crosses gaps up to about ${m.relief.bridgedGap.toFixed(1)} mm to join the pieces.`
+                    {selRelief && selRelief.bridgedGap > 0
+                      ? `The sheet crosses gaps up to about ${selRelief.bridgedGap.toFixed(1)} mm to join the pieces.`
                       : 'No gaps needed filling.'}
                   </p>
                 )}
                 {backingOnUI && (
                   <p className="text-[10px] leading-snug text-[var(--text-secondary)] px-0.5">
-                    Total thickness ≈ {m ? m.relief.maxHeight.toFixed(1) : '…'} mm.
+                    Total thickness ≈ {selRelief ? selRelief.maxHeight.toFixed(1) : '…'} mm.
                   </p>
                 )}
               </>
@@ -939,6 +988,9 @@ export function SprigSidebar({ sprig, tab, onTab, helpOpen, onToggleHelp }: {
               <div key={i} className="mb-2 px-2 py-1.5 rounded border border-amber-700 bg-amber-950/40 text-xs text-amber-200 leading-snug">{t}</div>
             ))}
             {sl('plasterMargin', 'Plaster Margin', 'mm', 'Plaster between the sprig and the walls. Only decides whether the sprig fits — it never changes the walls')}
+            <Greyed off={!multi} hint="Set Copies (top of the panel) to 2 or more to use this">
+              {sl('copyGap', 'Copy Gap', 'mm', 'Least plaster between two copies, printed mm. The copies are laid out as small as this allows')}
+            </Greyed>
             {sl('plateThickness', 'Plate Thickness', 'mm', 'The printed plate under its top face. The walls sit on top of the plate, so this never changes them — any thickness fits the size\'s wall pair. Stiffness goes as the cube of this: a thin plate saves plastic but can bow under setting plaster, more on the bigger sizes')}
             <Greyed off={params.moldSize !== 'custom'} hint="Choose Custom size to use these">
               <div className="ml-2 pl-3 border-l-2 border-[var(--border-color)]">

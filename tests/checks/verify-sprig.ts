@@ -29,7 +29,7 @@
  * Run: npx tsx --tsconfig tsconfig.json tests/checks/verify-sprig.ts
  */
 import { generateSprigMold, smallestFit, sprigLayout, fitsBox } from '@/engine/sprig/sprig-generator';
-import { DEFAULT_SPRIG_PARAMETERS, mergeSprigParameters, sprigBox, sprigPlacement, type SprigParameters } from '@/engine/sprig/sprig-types';
+import { DEFAULT_SPRIG_PARAMETERS, mergeSprigParameters, sprigBox, sprigPlacement, pickCopy, type SprigParameters } from '@/engine/sprig/sprig-types';
 import { buildRelief, cropToContent, inflateProfile, type SprigSource, type TextLayer } from '@/engine/sprig/relief';
 import { buildWall, buildPlateRidges } from '@/engine/handle/mold-parts';
 import { rotate180Z, signedVolume } from '@/engine/handle/mesh3';
@@ -460,13 +460,17 @@ console.log('\nH. settings round-trip');
     onVaseHeight: 62, onVaseAngle: -40, onVaseTilt: 15, onVaseCopies: 3, onVaseHandle: true,
     moldSize: 'custom', plasterMargin: 11, shrinkPercent: 9, resolution: 0.15, material: 'hydrostone',
     customCavW: 130, customCavL: 70, customWallH: 28, customWallThickness: 3.5, customFlangeWidth: 12, plateThickness: 4.4,
+    copyCount: 2, copyGap: 7.5, copies: [],
   };
+  // Copy 2 differs from copy 1 (2026-11-27): it must come back as saved too.
+  every.copies = [pickCopy({ ...every, maxHeight: 2.5, text: 'copy two', roundness: 9 })];
   const keys = Object.keys(DEFAULT_SPRIG_PARAMETERS);
   const differs = keys.filter((k) => (every as unknown as Record<string, unknown>)[k] !== (DEFAULT_SPRIG_PARAMETERS as unknown as Record<string, unknown>)[k]);
   check(differs.length === keys.length, `test object differs from the defaults in all ${keys.length} fields (${differs.length})`);
   const file = JSON.stringify({ app: 'VaseMaker', type: 'sprig-settings', settings: every });
   const back = mergeSprigParameters(JSON.parse(file).settings);
-  const lost = keys.filter((k) => (back as unknown as Record<string, unknown>)[k] !== (every as unknown as Record<string, unknown>)[k]);
+  const same = (a: unknown, b: unknown) => (Array.isArray(a) ? JSON.stringify(a) === JSON.stringify(b) : a === b);
+  const lost = keys.filter((k) => !same((back as unknown as Record<string, unknown>)[k], (every as unknown as Record<string, unknown>)[k]));
   check(lost.length === 0, `every field survives Save → JSON → Load${lost.length ? ' — lost: ' + lost.join(', ') : ''}`);
   const junk = mergeSprigParameters({ ...every, maxHeight: 'tall', heightMode: 'wobbly', rotation: 45, svg: 12 });
   check(junk.maxHeight === DEFAULT_SPRIG_PARAMETERS.maxHeight && junk.heightMode === DEFAULT_SPRIG_PARAMETERS.heightMode

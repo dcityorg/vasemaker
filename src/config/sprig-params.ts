@@ -49,6 +49,8 @@ export const SPRIG_PARAMS = {
   trimBelow:       { min: 0, max: 2, step: 0.05 } as SliderRange,
 
   plasterMargin: { min: 3, max: 25, step: 1 } as SliderRange,
+  copyCount:     { min: 1, max: 4, step: 1 } as SliderRange,
+  copyGap:       { min: 2, max: 10, step: 0.5 } as SliderRange,
   shrinkPercent: { min: 0, max: 25, step: 0.5 } as SliderRange,
   resolution:    { min: 0.1, max: 0.5, step: 0.05 } as SliderRange,
   plateThickness: { min: 1, max: 10, step: 0.2 } as SliderRange,

@@ -23,8 +23,9 @@ import { buildRelief, BARE, CUT_FLOOR, type ReliefField, type SprigSource, type 
 import {
   sprigBox, SPRIG_SIZES, STANDARD_BOX, STANDARD_ORDER,
   type SprigBox, type SprigMoldSize, type SprigParameters, type TextSize,
-  sprigFootprint, hasText, backingOn, isPictureDrawing,
+  sprigFootprint, hasText, backingOn, isPictureDrawing, copyParams,
 } from './sprig-types';
+import { layoutCopies } from './copies-layout';
 
 /** HandleMaker's poured V seal (vWidth / vHeight / vClearance defaults). */
 const V_WIDTH = 2;
@@ -54,7 +55,15 @@ export interface SprigMoldMeshes {
   plasterVolumeMm3: number;
   plateStats: MeshStats;
   wallStats: MeshStats;
+  /** The whole plate's relief (all copies pasted together). */
   relief: ReliefField;
+  /** Each copy's own relief, in copy order (one entry for one copy) — the
+   *  Adjust list shows the selected copy's counts. */
+  copyReliefs: ReliefField[];
+  /** Each copy's own warnings (cut-in text, bare spots), in copy order. */
+  copyNotes: SprigNote[][];
+  /** Each copy's centre on the plate, printed mm, in copy order. */
+  copyCentres: [number, number][];
   box: SprigBox;
   layout: MoldLayout & { plateW: number; plateD: number };
   /** Printed (shrink-scaled) sprig extent, mm. */
@@ -79,12 +88,102 @@ export function fitsBox(w: number, l: number, cavW: number, cavL: number, margin
 /** Smallest standard size the sprig fits, or null. `text` = the rendered text's size. */
 export function smallestFit(p: SprigParameters, text: TextSize | null = null): Exclude<SprigMoldSize, 'custom'> | null {
   const S = 1 + p.shrinkPercent / 100;
+  if (p.copyCount > 1) {
+    // Copies: their footprints (text only known for copy 1), laid out to fit.
+    const sizes = Array.from({ length: p.copyCount }, (_, i) => {
+      const [w, l] = sprigFootprint(copyParams(p, i), i === 0 ? text : null);
+      return [w * S, l * S] as [number, number];
+    });
+    return smallestFitSizes(sizes, p.copyGap, p.plasterMargin);
+  }
   const [fw, fl] = sprigFootprint(p, text);
   for (const k of STANDARD_ORDER) {
     const s = SPRIG_SIZES[k];
     if (fitsBox(fw * S, fl * S, s.cavW, s.cavL, p.plasterMargin)) return k;
   }
   return null;
+}
+
+/** Smallest standard size that holds copies of these printed sizes, or null. */
+export function smallestFitSizes(sizes: [number, number][], gap: number, margin: number): Exclude<SprigMoldSize, 'custom'> | null {
+  for (const k of STANDARD_ORDER) {
+    const s = SPRIG_SIZES[k];
+    if (layoutCopies(sizes, gap, { cavW: s.cavW, cavL: s.cavL, margin }).fits) return k;
+  }
+  return null;
+}
+
+/** One copy of the drawing, ready to build: its settings, prepared image and
+ *  text, and its relief if already built (the page caches each copy's). */
+export interface SprigCopyInput {
+  params: SprigParameters;
+  source: SprigSource;
+  text: TextLayer | null;
+  relief?: ReliefField;
+}
+
+/**
+ * Paste the copies' reliefs into one field, each centred at `centres` (printed
+ * mm, so ÷ S here). All share one grid step; each is moved by under half a
+ * cell to land on the shared grid. Copies never overlap (the gap), so the
+ * heights are simply taken where each copy is.
+ */
+function pasteReliefs(reliefs: ReliefField[], centres: [number, number][], S: number): ReliefField {
+  const step = reliefs[0].step;
+  const at = reliefs.map((r, k) => [
+    Math.round((centres[k][0] / S + r.x0) / step),
+    Math.round((centres[k][1] / S + r.y0) / step),
+  ]);
+  const gx0 = Math.min(...at.map((a) => a[0])) - 1, gy0 = Math.min(...at.map((a) => a[1])) - 1;
+  const gx1 = Math.max(...at.map((a, k) => a[0] + reliefs[k].nx - 1)) + 1;
+  const gy1 = Math.max(...at.map((a, k) => a[1] + reliefs[k].ny - 1)) + 1;
+  const nx = gx1 - gx0 + 1, ny = gy1 - gy0 + 1;
+  const heights = new Float32Array(nx * ny), mask = new Uint8Array(nx * ny), thin = new Uint8Array(nx * ny);
+  reliefs.forEach((r, k) => {
+    const ox = at[k][0] - gx0, oy = at[k][1] - gy0;
+    for (let j = 0; j < r.ny; j++) {
+      for (let i = 0; i < r.nx; i++) {
+        const a = j * r.nx + i, b = (j + oy) * nx + i + ox;
+        if (r.heights[a] > heights[b]) heights[b] = r.heights[a];
+        if (r.mask[a]) mask[b] = 1;
+        if (r.thin[a]) thin[b] = 1;
+      }
+    }
+  });
+  const sum = (f: (r: ReliefField) => number) => reliefs.reduce((t, r) => t + f(r), 0);
+  return {
+    nx, ny, step, x0: gx0 * step, y0: gy0 * step, heights, mask, thin,
+    thinSpots: sum((r) => r.thinSpots),
+    thinnestWidth: Math.min(...reliefs.map((r) => r.thinnestWidth)),
+    pieces: sum((r) => r.pieces),
+    smallPieces: sum((r) => r.smallPieces),
+    bridgedGap: Math.max(...reliefs.map((r) => r.bridgedGap)),
+    bareHoles: sum((r) => r.bareHoles),
+    maxHeight: Math.max(...reliefs.map((r) => r.maxHeight)),
+    volume: sum((r) => r.volume),
+    footW: (nx - 1) * step,
+    footL: (ny - 1) * step,
+  };
+}
+
+/** One copy's own warnings: cut-in text, and spots with no clay. */
+function copyWarnings(p: SprigParameters, relief: ReliefField, textOn: boolean): SprigNote[] {
+  const notes: SprigNote[] = [];
+  const warn = (kind: SprigNoteKind, text: string) => notes.push({ kind, text });
+  if (textOn && p.textStyle === 'cut') {
+    if (!backingOn(p)) warn('cutText', 'Cut In letters sink into a backing sheet — turn on Plaque or Outline under Backing, or they only show where they cross the drawing.');
+    else if (p.textDepth > p.backingThickness - CUT_FLOOR) warn('cutText', `Letters cut ${Math.max(0, p.backingThickness - CUT_FLOOR).toFixed(1)} mm deep, not ${p.textDepth} — at least ${CUT_FLOOR} mm of sheet is kept under them. Thicken the backing to cut deeper.`);
+  }
+  if (relief.bareHoles > 0) {
+    const n = relief.bareHoles;
+    let fix = '';
+    if (!isPictureDrawing(p.svg) && !(p.fillHeight > 0)) fix = ' Raise Fill Holes (Adjust → Outline) to fill them (and Close Gaps for one open at the drawing\'s edge).';
+    else if (!isPictureDrawing(p.svg)) fix = ' Raise Fill Holes to put clay there.';
+    else if (p.heightMode === 'gray') fix = ' Raise Lightest Tone to put clay there.';
+    else if (p.heightMode === 'inflateGray') fix = ' Raise Lightest Tone or lower Detail Depth to put clay there.';
+    warn('bare', `${n} spot${n === 1 ? '' : 's'} inside the drawing ${n === 1 ? 'has' : 'have'} no clay — the plate shows through (background colour).${fix}`);
+  }
+  return notes;
 }
 
 export function sprigLayout(box: SprigBox): MoldLayout & { plateW: number; plateD: number } {
@@ -181,14 +280,27 @@ function buildReliefPlate(relief: ReliefField, S: number, layout: MoldLayout): {
  * mold of its own. Walls are still built (from the normal box) so the result
  * keeps its shape; nothing shows them.
  */
-export function generateSprigMold(p: SprigParameters, src: SprigSource, text: TextLayer | null = null, opts: { bare?: boolean } = {}): SprigMoldMeshes {
+export function generateSprigMold(p: SprigParameters, src: SprigSource, text: TextLayer | null = null,
+  opts: { bare?: boolean; copies?: SprigCopyInput[] } = {}): SprigMoldMeshes {
   const S = 1 + p.shrinkPercent / 100;
   const box = sprigBox(p);
   const wallLayout = sprigLayout(box);
   const layout = opts.bare ? sprigLayout({ ...box, wallThickness: 0, flangeWidth: 0 }) : wallLayout;
 
   // Finished-mm grid step chosen so the PRINTED grid spacing is Resolution.
-  const relief = buildRelief(src, p, Math.max(0.05, p.resolution) / S, text);
+  const step = Math.max(0.05, p.resolution) / S;
+  // Copies (2–4): each built on its own, laid out, pasted into one field.
+  const inputs: SprigCopyInput[] = p.copyCount > 1 && opts.copies && opts.copies.length > 1
+    ? opts.copies.slice(0, p.copyCount)
+    : [{ params: p, source: src, text }];
+  const copyReliefs = inputs.map((c) => c.relief ?? buildRelief(c.source, c.params, step, c.text));
+  const multi = copyReliefs.length > 1;
+  const placed = multi
+    ? layoutCopies(copyReliefs.map((r) => [r.footW * S, r.footL * S]), p.copyGap, { cavW: box.cavW, cavL: box.cavL, margin: p.plasterMargin })
+    : null;
+  const copyCentres: [number, number][] = placed ? placed.centres : [[0, 0]];
+  const relief = placed ? pasteReliefs(copyReliefs, placed.centres, S) : copyReliefs[0];
+  const copyNotes = inputs.map((c, k) => copyWarnings(c.params, copyReliefs[k], !!c.text && hasText(c.params)));
   const textSize = text && hasText(p) ? { w: text.mmW, h: text.mmH } : null;
   const { mesh: reliefPlate, thin, clay } = buildReliefPlate(relief, S, layout);
   const plate = opts.bare ? reliefPlate : mergeMeshes([reliefPlate, ...buildPlateRidges(layout)]);
@@ -212,13 +324,18 @@ export function generateSprigMold(p: SprigParameters, src: SprigSource, text: Te
   const reliefVolMaster = relief.volume * S * S * S;
   const plasterVolumeMm3 = Math.max(0, box.cavW * box.cavL * box.wallH - reliefVolMaster);
 
-  const masterW = relief.footW * S, masterL = relief.footL * S, masterH = relief.maxHeight * S;
+  const masterW = placed ? placed.w : relief.footW * S, masterL = placed ? placed.l : relief.footL * S, masterH = relief.maxHeight * S;
   const plasterBehind = box.wallH - masterH;
-  const fits = fitsBox(masterW, masterL, box.cavW, box.cavL, p.plasterMargin);
+  const fits = placed ? placed.fits : fitsBox(masterW, masterL, box.cavW, box.cavL, p.plasterMargin);
 
   const notes: SprigNote[] = [];
   const warn = (kind: SprigNoteKind, text: string) => notes.push({ kind, text });
-  if (!fits) {
+  if (!fits && placed) {
+    const best = smallestFitSizes(copyReliefs.map((r) => [r.footW * S, r.footL * S]), p.copyGap, p.plasterMargin);
+    let w = `The ${copyReliefs.length} copies (${masterW.toFixed(0)} × ${masterL.toFixed(0)} mm printed, ${p.copyGap} mm apart) plus ${p.plasterMargin} mm of plaster round them do not fit this mold.`;
+    w += best ? ` ${SPRIG_SIZES[best].label} fits them.` : ' Make them smaller, use fewer copies, or use a Custom size.';
+    warn('fit', w);
+  } else if (!fits) {
     const best = smallestFit(p, textSize);
     const turned = textSize ? null : smallestFit({ ...p, width: p.length, length: p.width });
     let w = `The sprig (${masterW.toFixed(0)} × ${masterL.toFixed(0)} mm printed) plus ${p.plasterMargin} mm of plaster round it does not fit this mold.`;
@@ -230,19 +347,9 @@ export function generateSprigMold(p: SprigParameters, src: SprigSource, text: Te
   if (plasterBehind < MIN_PLASTER_BEHIND) {
     warn('plasterBehind', `Only ${plasterBehind.toFixed(1)} mm of plaster behind the tallest point — under ${MIN_PLASTER_BEHIND} mm the mold can crack. Lower Max Height${p.moldSize === 'custom' ? ' or raise Wall Height' : ''}.`);
   }
-  if (textSize && p.textStyle === 'cut') {
-    if (!backingOn(p)) warn('cutText', 'Cut In letters sink into a backing sheet — turn on Plaque or Outline under Backing, or they only show where they cross the drawing.');
-    else if (p.textDepth > p.backingThickness - CUT_FLOOR) warn('cutText', `Letters cut ${Math.max(0, p.backingThickness - CUT_FLOOR).toFixed(1)} mm deep, not ${p.textDepth} — at least ${CUT_FLOOR} mm of sheet is kept under them. Thicken the backing to cut deeper.`);
-  }
-  if (relief.bareHoles > 0) {
-    const n = relief.bareHoles;
-    let fix = '';
-    if (!isPictureDrawing(p.svg) && !(p.fillHeight > 0)) fix = ' Raise Fill Holes (Adjust → Outline) to fill them (and Close Gaps for one open at the drawing\'s edge).';
-    else if (!isPictureDrawing(p.svg)) fix = ' Raise Fill Holes to put clay there.';
-    else if (p.heightMode === 'gray') fix = ' Raise Lightest Tone to put clay there.';
-    else if (p.heightMode === 'inflateGray') fix = ' Raise Lightest Tone or lower Detail Depth to put clay there.';
-    warn('bare', `${n} spot${n === 1 ? '' : 's'} inside the drawing ${n === 1 ? 'has' : 'have'} no clay — the plate shows through (background colour).${fix}`);
-  }
+  // One copy: its warnings are the mold's (in the order they always were).
+  // Copies: each copy's are kept in copyNotes, shown when it is selected.
+  if (!multi) notes.push(...copyNotes[0]);
   // Thin parts and pieces are not listed here: the sidebar's Adjust list shows
   // them from the relief's own counts, above their controls (SprigAdjust.tsx).
   const warnings = notes.map((n) => n.text);
@@ -250,7 +357,7 @@ export function generateSprigMold(p: SprigParameters, src: SprigSource, text: Te
   return {
     plate, thinFlags, clayFlags, wall, wallB, plaster, plasterVolumeMm3,
     plateStats: computeMeshStats(plate), wallStats: computeMeshStats(wall),
-    relief, box, layout, masterW, masterL, masterH, plasterBehind, fits, warnings, notes,
+    relief, copyReliefs, copyNotes, copyCentres, box, layout, masterW, masterL, masterH, plasterBehind, fits, warnings, notes,
   };
 }
 

@@ -24,6 +24,11 @@ import {
   mergeSprigParameters,
   orientedAspect,
   drawingDefaults,
+  copyParams,
+  withCopy,
+  withCopyCount,
+  pickCopy,
+  PER_COPY_KEYS,
   DRAWING_SETTINGS,
   type DrawingSetting,
   type SprigParameters,
@@ -46,7 +51,8 @@ export const isMarkUnnamed = (name: string) => !name.trim() || name === DEFAULT_
  *  vase's choice, phase 2). Applied whenever params enter the mark store from
  *  outside — a file, a sprig loaded as a mark. */
 export function asMark(p: SprigParameters): SprigParameters {
-  return { ...p, backing: 'none', textStyle: 'raised' };
+  // One copy: a mark is one mark.
+  return { ...p, backing: 'none', textStyle: 'raised', copyCount: 1, copies: [] };
 }
 
 const SAVE_DEBOUNCE_MS = 500;
@@ -97,8 +103,32 @@ export interface Carried {
   kept: Partial<{ [K in DrawingSetting]: SprigParameters[K] }>;
 }
 
+/** The copy the sidebar edits, kept inside the design's copies. */
+export const selectedIndex = (s: { params: SprigParameters; selected: number }) =>
+  Math.min(Math.max(0, s.selected), s.params.copyCount - 1);
+/** The settings the sidebar shows and edits: the selected copy's. */
+export const selectedParams = (s: { params: SprigParameters; selected: number }) =>
+  copyParams(s.params, selectedIndex(s));
+
+/** Which copy an undo/redo changed (the selected one first), so it can be shown. */
+function changedCopy(a: SprigParameters, b: SprigParameters, sel: number): number {
+  const key = (p: SprigParameters, i: number) => JSON.stringify(pickCopy(copyParams(p, i)));
+  const n = b.copyCount;
+  if (sel < n && sel < a.copyCount && key(a, sel) !== key(b, sel)) return sel;
+  for (let i = 0; i < n; i++) if (i >= a.copyCount || key(a, i) !== key(b, i)) return i;
+  return Math.min(sel, n - 1);
+}
+
 export interface SprigStore {
+  /** The whole design: copy 1 and the shared settings at the top level,
+   *  copies 2–4 in `copies` (sprig-types copyParams). */
   params: SprigParameters;
+  /** The copy the sidebar edits, 0 = copy 1. Not saved; not an undo step. */
+  selected: number;
+  selectCopy: (i: number) => void;
+  /** 1–4 copies; new ones start as a duplicate of the selected one, and the
+   *  smallest standard mold that holds them all is picked. One undo step. */
+  setCopyCount: (n: number) => void;
   /** Settings a newly loaded drawing kept from the last one, with the values
    *  it kept, for the note under the load buttons. Only for that drawing
    *  (`svg`); a setting drops out once it is changed. Not saved. */
@@ -106,6 +136,7 @@ export interface SprigStore {
   dismissCarried: () => void;
   view: SprigView;
   settingsName: string;
+  /** Every edit below acts on the SELECTED copy (shared settings on all). */
   setParam: <K extends keyof SprigParameters>(key: K, value: SprigParameters[K]) => void;
   /** Several settings at once (a warning's Fix button). One undo step. */
   setParams: (update: Partial<SprigParameters>) => void;
@@ -167,39 +198,69 @@ function makeDesign(kind: 'sprig' | 'mark', cfg: DesignKind): SprigDesign {
     return { svg: p.svg, kept };
   };
 
+  /** Apply `fn` to the selected copy's settings and put the result back. */
+  const onSelected = (state: SprigStore, fn: (v: SprigParameters) => SprigParameters): SprigParameters => {
+    const i = selectedIndex(state);
+    return withCopy(state.params, i, fn(copyParams(state.params, i)));
+  };
+  /** Apply `fn` to EVERY copy (a new drawing reaches them all). */
+  const onEvery = (p: SprigParameters, fn: (v: SprigParameters) => SprigParameters): SprigParameters => {
+    let out = fn(p);
+    for (let i = 1; i < p.copyCount; i++) {
+      const v = fn(copyParams(p, i));
+      const copies = out.copies.slice();
+      copies[i - 1] = pickCopy(v);
+      out = { ...out, copies };
+    }
+    return out;
+  };
+
   const useStore = create<SprigStore>((set, get) => ({
     params: { ...defaults },
+    selected: 0,
     carried: null,
     view: { ...DEFAULT_VIEW },
     settingsName: defaultName,
 
-    setParam: (key, value) => set((state) => ({ params: { ...state.params, [key]: value } })),
-    setParams: (update) => set((state) => ({ params: { ...state.params, ...update } })),
+    selectCopy: (i) => {
+      // Not an undo step: a pending edit is pushed first, then the selection
+      // rides along with whatever is recorded next.
+      history.flush(get().params);
+      set((state) => ({ selected: Math.min(Math.max(0, i), state.params.copyCount - 1), carried: null }));
+    },
+    setCopyCount: (n) =>
+      set((state) => {
+        const next = withCopyCount(state.params, n, selectedIndex(state));
+        if (next.copyCount === state.params.copyCount) return {};
+        const fit = next.moldSize === 'custom' ? null : smallestFit(next);
+        return { params: fit ? { ...next, moldSize: fit } : next, selected: Math.min(state.selected, next.copyCount - 1) };
+      }),
+
+    setParam: (key, value) => set((state) => ({ params: onSelected(state, (v) => ({ ...v, [key]: value })) })),
+    setParams: (update) => set((state) => ({ params: onSelected(state, (v) => ({ ...v, ...update })) })),
     setView: (update) => set((state) => ({ view: { ...state.view, ...update } })),
     setSettingsName: (name) => set({ settingsName: name.trim() || defaultName }),
 
     setWidth: (w) =>
-      set((state) => {
-        const p = state.params;
+      set((state) => ({ params: onSelected(state, (p) => {
         const width = snap(w);
-        return { params: { ...p, width, length: p.lockAspect ? snap(width / orientedAspect(p)) : p.length } };
-      }),
+        return { ...p, width, length: p.lockAspect ? snap(width / orientedAspect(p)) : p.length };
+      }) })),
     setLength: (l) =>
-      set((state) => {
-        const p = state.params;
+      set((state) => ({ params: onSelected(state, (p) => {
         const length = snap(l);
-        return { params: { ...p, length, width: p.lockAspect ? snap(length * orientedAspect(p)) : p.width } };
-      }),
+        return { ...p, length, width: p.lockAspect ? snap(length * orientedAspect(p)) : p.width };
+      }) })),
 
     rotateCW: () =>
-      set((state) => {
-        const p = state.params;
-        return { params: { ...p, rotation: (((p.rotation + 90) % 360) as SprigRotation), width: p.length, length: p.width } };
-      }),
+      set((state) => ({ params: onSelected(state, (p) =>
+        ({ ...p, rotation: (((p.rotation + 90) % 360) as SprigRotation), width: p.length, length: p.width })) })),
 
     loadSvg: (svg, name, aspect, settings) =>
       set((state) => {
-        let p = state.params;
+        // A new drawing reaches every copy; each keeps its own longer side.
+        const one = (pIn: SprigParameters): SprigParameters => {
+        let p = pIn;
         if (settings) {
           const fresh: Partial<SprigParameters> = {};
           for (const k of [...DRAWING_SETTINGS, ...SAMPLE_ALSO]) (fresh as Record<string, unknown>)[k] = defaults[k];
@@ -211,49 +272,60 @@ function makeDesign(kind: 'sprig' | 'mark', cfg: DesignKind): SprigDesign {
         const fresh: SprigParameters = { ...p, svg, svgName: name, svgAspect: a, rotation: 0, flipX: false, flipY: false, loadedAs: 'drawing' };
         const width = a >= 1 ? snap(long) : snap(long * a);
         const length = a >= 1 ? snap(long / a) : snap(long);
-        const next = { ...fresh, width, length };
+        return { ...fresh, width, length };
+        };
+        const next = onEvery(state.params, one);
         const fit = smallestFit(next);
         const params: SprigParameters = { ...next, moldSize: next.moldSize === 'custom' ? 'custom' : fit ?? next.moldSize };
-        return { params, carried: settings ? null : carriedOver(params) };
+        return { params, carried: settings ? null : carriedOver(copyParams(params, selectedIndex({ params, selected: state.selected }))) };
       }),
 
     loadRelief: (url, name, size) => set((state) => {
-      const params = withRelief(state.params, url, name, size);
-      return { params, carried: carriedOver(params) };
+      const params = onEvery(state.params, (v) => withRelief(v, url, name, size));
+      return { params, carried: carriedOver(copyParams(params, selectedIndex({ params, selected: state.selected }))) };
     }),
     dismissCarried: () => set({ carried: null }),
 
-    reset: () => set((state) => ({ params: { ...drawingDefaults(defaults, state.params), ...keepSprig(state.params) }, carried: null })),
+    // With copies, Reset All resets only the selected copy's own settings
+    // (Gary 2026-11-27); with one copy, everything as before. The copies
+    // themselves are never reset by it.
+    reset: () => set((state) => ({ params: onSelected(state, (v) => {
+      const fresh: SprigParameters = { ...drawingDefaults(defaults, v), ...keepSprig(v), copyCount: v.copyCount, copies: v.copies };
+      if (v.copyCount <= 1) return fresh;
+      const out = { ...v };
+      for (const k of PER_COPY_KEYS) (out as Record<string, unknown>)[k] = fresh[k];
+      return out;
+    }), carried: null })),
 
     resetFields: (keys) =>
-      set((state) => {
-        const next = { ...state.params };
-        const base = drawingDefaults(defaults, state.params);
+      set((state) => ({ params: onSelected(state, (v) => {
+        const next = { ...v };
+        const base = drawingDefaults(defaults, v);
         for (const k of keys) (next as Record<string, unknown>)[k] = base[k];
-        return { params: next };
-      }),
+        return next;
+      }) })),
 
     resetOrientation: () =>
-      set((state) => {
-        const p = state.params;
+      set((state) => ({ params: onSelected(state, (p) => {
         const long = Math.max(p.width, p.length);
         const a = p.svgAspect > 0 ? p.svgAspect : 1;
         return {
-          params: {
-            ...p, rotation: 0, flipX: false, flipY: false, lockAspect: true,
-            width: a >= 1 ? snap(long) : snap(long * a),
-            length: a >= 1 ? snap(long / a) : snap(long),
-          },
+          ...p, rotation: 0, flipX: false, flipY: false, lockAspect: true,
+          width: a >= 1 ? snap(long) : snap(long * a),
+          length: a >= 1 ? snap(long / a) : snap(long),
         };
-      }),
+      }) })),
 
+    // An undo or redo that changes another copy selects it, so you see what changed.
     undo: () => {
-      const restored = history.undo(get().params);
-      if (restored) { history.skipNextRecord(); set({ params: restored }); }
+      const cur = get().params;
+      const restored = history.undo(cur);
+      if (restored) { history.skipNextRecord(); set({ params: restored, selected: changedCopy(cur, restored, get().selected) }); }
     },
     redo: () => {
-      const restored = history.redo(get().params);
-      if (restored) { history.skipNextRecord(); set({ params: restored }); }
+      const cur = get().params;
+      const restored = history.redo(cur);
+      if (restored) { history.skipNextRecord(); set({ params: restored, selected: changedCopy(cur, restored, get().selected) }); }
     },
 
     savedParams: null,

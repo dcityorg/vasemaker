@@ -188,7 +188,20 @@ export interface SprigParameters {
   customWallH: number;
   customWallThickness: number;
   customFlangeWidth: number;
+
+  // ── Copies (Gary 2026-11-27, local-docs/sprig-copies-plan.md): 1–4 versions
+  //    of the one drawing on one plate. The fields above are COPY 1's; copies
+  //    2–4 keep their own per-copy settings in `copies`. Everything outside the
+  //    Sprig page (On Vase, the Sprig texture) uses copy 1. ──
+  copyCount: number;
+  /** Plaster between two copies, printed mm. */
+  copyGap: number;
+  /** Copies 2…copyCount: each one's own settings (the PER_COPY_KEYS). Length copyCount − 1. */
+  copies: SprigCopy[];
 }
+
+/** One copy's own settings (copies 2–4). Copy 1's are the top-level fields. */
+export type SprigCopy = Partial<SprigParameters>;
 
 /** The box a mold is built in. Plate and walls both read this one object, so
  *  they cannot drift apart. */
@@ -361,6 +374,10 @@ export const DEFAULT_SPRIG_PARAMETERS: SprigParameters = {
   customWallH: STANDARD_BOX.wallH,
   customWallThickness: STANDARD_BOX.wallThickness,
   customFlangeWidth: STANDARD_BOX.flangeWidth,
+
+  copyCount: 1,
+  copyGap: 5,
+  copies: [],
 };
 
 const ENUMS: Partial<Record<keyof SprigParameters, readonly unknown[]>> = {
@@ -435,7 +452,67 @@ export function mergeSprigParameters(raw: unknown, base: SprigParameters = DEFAU
     && typeof src.customPlateFloor === 'number' && Number.isFinite(src.customPlateFloor)) {
     out.plateThickness = src.customPlateFloor;
   }
+  // Copies: a whole number 1–4, and exactly copyCount − 1 entries, each merged
+  // like a file of its own over copy 1 (an old file has none: one copy).
+  out.copyCount = Math.min(MAX_COPIES, Math.max(1, Math.round(out.copyCount)));
+  const rawCopies = Array.isArray(src.copies) ? src.copies : [];
+  const copy1 = { ...out, copies: [] };
+  out.copies = Array.from({ length: out.copyCount - 1 }, (_, i) => {
+    const c = rawCopies[i];
+    return pickCopy(c && typeof c === 'object'
+      ? mergeSprigParameters({ ...copy1, ...(c as Record<string, unknown>), copies: [], copyCount: 1 }, base)
+      : copy1);
+  });
   return out;
+}
+
+export const MAX_COPIES = 4;
+
+/** Settings every copy shares: the drawing, the mold and the clay, the On Vase
+ *  placement (On Vase shows copy 1), and the copies themselves. Everything
+ *  else is per copy (Gary 2026-11-27: every setting per copy). */
+export const SHARED_KEYS = [
+  'svg', 'svgName', 'svgAspect', 'loadedAs', 'loadedMaxHeight', 'loadedMoldSize',
+  'onVaseHeight', 'onVaseAngle', 'onVaseTilt', 'onVaseCopies', 'onVaseHandle',
+  'moldSize', 'plasterMargin', 'shrinkPercent', 'resolution', 'material', 'plateThickness',
+  'customCavW', 'customCavL', 'customWallH', 'customWallThickness', 'customFlangeWidth',
+  'copyCount', 'copyGap', 'copies',
+] as const satisfies readonly (keyof SprigParameters)[];
+
+const SHARED = new Set<string>(SHARED_KEYS);
+export const PER_COPY_KEYS = (Object.keys(DEFAULT_SPRIG_PARAMETERS) as (keyof SprigParameters)[]).filter((k) => !SHARED.has(k));
+
+/** The per-copy settings of `p`. */
+export function pickCopy(p: SprigParameters): SprigCopy {
+  const out: Record<string, unknown> = {};
+  for (const k of PER_COPY_KEYS) out[k] = p[k];
+  return out as SprigCopy;
+}
+
+/** Copy `i` (0 = copy 1) as a whole set of settings. Copy 1 is `p` itself. */
+export function copyParams(p: SprigParameters, i: number): SprigParameters {
+  const c = i > 0 ? p.copies[i - 1] : undefined;
+  return c ? { ...p, ...c, copies: p.copies, copyCount: p.copyCount, copyGap: p.copyGap } : p;
+}
+
+/** `p` with copy `i` replaced by `v` (a whole set of settings, as copyParams
+ *  gives): its per-copy settings go to that copy, its shared ones to all. */
+export function withCopy(p: SprigParameters, i: number, v: SprigParameters): SprigParameters {
+  if (i <= 0) return v;
+  const out: SprigParameters = { ...p };
+  for (const k of SHARED_KEYS) (out as unknown as Record<string, unknown>)[k] = v[k];
+  const copies = v.copies.slice();
+  copies[i - 1] = pickCopy(v);
+  out.copies = copies;
+  return out;
+}
+
+/** 1–4 copies: added ones start as a duplicate of copy `from`; removed ones go from the end. */
+export function withCopyCount(p: SprigParameters, n: number, from: number): SprigParameters {
+  const count = Math.min(MAX_COPIES, Math.max(1, Math.round(n)));
+  const dup = pickCopy(copyParams(p, Math.min(from, p.copyCount - 1)));
+  const copies = Array.from({ length: count - 1 }, (_, i) => p.copies[i] ?? { ...dup });
+  return { ...p, copyCount: count, copies };
 }
 
 /** The Adjust settings that belong to one drawing rather than to how you make

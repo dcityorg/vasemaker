@@ -20,6 +20,24 @@ import { handleOnMug } from '@/engine/mold/handle-on-vase';
 const WALL_COLOR = '#c97f45';
 const PLASTER_COLOR = '#e7dfca';
 const THIN_COLOR = '#e53935';
+const SELECTED_COLOR = '#4fc3f7';
+
+/** A thin outline round the selected copy, just above the plate (Gary 2026-11-27). */
+function CopyOutline({ x, y, w, l }: { x: number; y: number; w: number; l: number }) {
+  const geo = useMemo(() => {
+    const pad = 1.5, z = 0.15, x0 = x - w / 2 - pad, x1 = x + w / 2 + pad, y0 = y - l / 2 - pad, y1 = y + l / 2 + pad;
+    const g = new THREE.BufferGeometry();
+    g.setAttribute('position', new THREE.Float32BufferAttribute([x0, y0, z, x1, y0, z, x1, y1, z, x0, y1, z, x0, y0, z], 3));
+    return g;
+  }, [x, y, w, l]);
+  useEffect(() => () => geo.dispose(), [geo]);
+  return (
+    <line>
+      <primitive object={geo} attach="geometry" />
+      <lineBasicMaterial color={SELECTED_COLOR} />
+    </line>
+  );
+}
 
 /** Plain part, or the plate: `clay` (per vertex 0/1) picks the sprig or the
  *  background colour, and `tint` (0..1) blends that toward red — the thin-part
@@ -89,6 +107,13 @@ function MoldView({ sprig }: { sprig: SprigMoldMeshes | null }) {
   const isMark = design.kind === 'mark';
   const view = design.useStore((s) => s.view);
   const controlsRef = useRef<OrbitControlsImpl>(null);
+  // Copies: outline the selected one; a click on the plate selects the copy under it.
+  const selected = design.useStore((s) => Math.min(s.selected, s.params.copyCount - 1));
+  const shrink = design.useStore((s) => 1 + s.params.shrinkPercent / 100);
+  const selectCopy = design.useStore((s) => s.selectCopy);
+  const copies = !isMark && sprig && sprig.copyReliefs.length > 1
+    ? sprig.copyReliefs.map((r, i) => ({ x: sprig.copyCentres[i][0], y: sprig.copyCentres[i][1], w: r.footW * shrink, l: r.footL * shrink }))
+    : null;
 
   const tint = view.showThin && sprig && sprig.relief.thinSpots > 0 ? sprig.thinFlags : null;
   const facets = useShowFacets();
@@ -141,7 +166,22 @@ function MoldView({ sprig }: { sprig: SprigMoldMeshes | null }) {
 
         <group position={[0, 0, lift]}>
           {!isMark && view.showPlaster && plasterGeo && <Part geometry={plasterGeo} color={PLASTER_COLOR} opacity={0.4} flat={facets} />}
-          {view.showPlate && plateGeo && <Part geometry={plateGeo} color={colors.sprig} opacity={1} flat={facets} vertexColors />}
+          {view.showPlate && plateGeo && (
+            <group onClick={copies ? (e) => {
+              // A drag to orbit is not a click.
+              if (e.delta > 4) return;
+              const px = e.point.x, py = e.point.y;
+              let best = -1, bestD = Infinity;
+              copies.forEach((c, i) => {
+                const d = Math.max(Math.abs(px - c.x) - c.w / 2, Math.abs(py - c.y) - c.l / 2);
+                if (d < bestD) { bestD = d; best = i; }
+              });
+              if (best >= 0 && bestD < 6) { e.stopPropagation(); selectCopy(best); }
+            } : undefined}>
+              <Part geometry={plateGeo} color={colors.sprig} opacity={1} flat={facets} vertexColors />
+            </group>
+          )}
+          {copies && copies[selected] && <CopyOutline {...copies[selected]} />}
           {!isMark && view.showWallA && wallGeo && <Part geometry={wallGeo} color={WALL_COLOR} opacity={1} flat={facets} />}
           {!isMark && view.showWallB && wallBGeo && <Part geometry={wallBGeo} color={WALL_COLOR} opacity={1} flat={facets} />}
         </group>

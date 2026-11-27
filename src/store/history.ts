@@ -37,6 +37,9 @@ export interface History<T> {
    * file becomes undoable in pieces.
    */
   skipNextRecord: () => void;
+  /** Push a change still inside its debounce now (before a non-edit, such as
+   *  selecting a sprig copy, that must not merge into it). */
+  flush: (current: T) => void;
 }
 
 interface HistoryStore<T> extends HistoryState {
@@ -129,7 +132,7 @@ export function createHistory<T>(getInitial: () => T): History<T> {
     if (lastRecorded === null) lastRecorded = getInitial();
   };
 
-  return { useHistoryStore, undo, redo, recordChange, skipNextRecord };
+  return { useHistoryStore, undo, redo, recordChange, skipNextRecord, flush };
 }
 
 // ── Vase instance (the original module-level API, unchanged for callers) ──

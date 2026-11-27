@@ -22,6 +22,25 @@ export interface SprigInputs {
   error: string | null;
 }
 
+type Prepared = Awaited<ReturnType<typeof loadSprigSource>>;
+/** Prepared images for the current drawing, by settings key: sprig copies
+ *  with the same picture settings share one preparation (and one Photo depth
+ *  run) instead of each doing it. Cleared when the drawing changes. */
+let prepCache: { svg: string; byKey: Map<string, Promise<Prepared>> } = { svg: '', byKey: new Map() };
+function prepared(svg: string, key: string, load: () => Promise<Prepared>): Promise<Prepared> {
+  if (prepCache.svg !== svg) prepCache = { svg, byKey: new Map() };
+  let pr = prepCache.byKey.get(key);
+  if (!pr) {
+    pr = load();
+    prepCache.byKey.set(key, pr);
+    // Keep a few (up to 4 copies' worth plus slack): a slider drag makes a new key per step.
+    while (prepCache.byKey.size > 8) prepCache.byKey.delete(prepCache.byKey.keys().next().value as string);
+    // A failure is not kept, so a retry runs again.
+    pr.catch(() => { if (prepCache.byKey.get(key) === pr) prepCache.byKey.delete(key); });
+  }
+  return pr;
+}
+
 /** `params` null = nothing to prepare (both come back null). */
 export function useSprigInputs(params: SprigParameters | null): SprigInputs {
   const latest = useRef(params);
@@ -47,7 +66,9 @@ export function useSprigInputs(params: SprigParameters | null): SprigInputs {
       { fill: p.fillHeight > 0, closeGaps: p.svgCloseGaps, tones: p.svgTones }, withDepth);
     let depthFailed = false;
     // If the model cannot run here, fall back to the plain drawing (inflated) and say so.
-    (depth ? load(true).catch(() => { depthFailed = true; return load(false); }) : load(false))
+    (depth
+      ? prepared(svg, key, () => load(true)).catch(() => { depthFailed = true; return prepared(svg, key + '#plain', () => load(false)); })
+      : prepared(svg, key, () => load(false)))
       .then((r) => {
         if (!live) return;
         setLoaded(r

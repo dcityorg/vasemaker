@@ -202,6 +202,20 @@ export const SPRIG_HELP_SECTIONS: HelpSection[] = [
     ],
   },
   {
+    id: 'sprig-copies',
+    title: 'Copies — Several Versions in One Mold',
+    blocks: [
+      { type: 'paragraph', text: 'COPIES (top of the panel, under Revert / Reset) puts 1 to 4 versions of your drawing on one plate, so one pour gives a matched set: different heights, sizes, shaping, text, anything. A new copy starts as a duplicate of the one selected. The EDITING COPY buttons pick which copy the controls below change; you can also click a copy on the plate. The selected copy has a blue outline.' },
+      { type: 'keyvalue', items: [
+        { key: 'Each copy has its own', value: 'Everything in the Adjust list, Shaping, Turn & Flip, the picture or SVG settings, Text and Backing.' },
+        { key: 'All copies share', value: 'The drawing itself (loading a new one changes every copy, each keeping its own size), On Vase placement, Resolution, Mold Size (with Plaster Margin and Copy Gap), Print (Shrink) and the Plaster Estimate. On Vase and the vase\'s Sprig texture use copy 1.' },
+        { key: 'Layout', value: 'Automatic: the copies are set out in rows or columns, as compact as they go, at least COPY GAP apart (Mold Size section, 2–10 mm, default 5) and at least PLASTER MARGIN from the walls. Changing the number of copies picks the smallest standard mold that holds them all.' },
+        { key: 'Reset', value: 'With copies, RESET COPY n (where Reset All usually is), the section Resets and the amber dots change the selected copy only. Undo covers every copy: undoing a change made to another copy selects that copy, so you can see what changed.' },
+        { key: 'Warnings', value: 'The Adjust list shows the selected copy\'s. A line under the copy buttons names any other copy with warnings.' },
+      ] },
+    ],
+  },
+  {
     id: 'sprig-onvase',
     title: 'Seeing It on the Vase',
     blocks: [
