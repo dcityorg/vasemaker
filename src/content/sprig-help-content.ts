@@ -213,6 +213,7 @@ export const SPRIG_HELP_SECTIONS: HelpSection[] = [
         { key: 'Reset', value: 'With copies, RESET COPY n (where Reset All usually is), the section Resets and the amber dots change the selected copy only. Undo covers every copy: undoing a change made to another copy selects that copy, so you can see what changed.' },
         { key: 'Warnings', value: 'The Adjust list shows the selected copy\'s. A line under the copy buttons names any other copy with warnings.' },
       ] },
+      { type: 'tip', text: 'Good for a set in one pour: the same sprig in small, medium and large for different pots, or at two or three Max Heights to see which releases and looks best. A four-copy mold has been printed and poured successfully. Not the same as On Vase → Repeat, which spaces one sprig round the vase in the preview.' },
     ],
   },
   {

@@ -52,7 +52,7 @@ Also in the app, each on its own page:
 
 - **MoldMaker** — turns your vase into 3D-printable parts for a plaster slip-casting mold (Pour 3-Pc, Split Halves, Split Thirds)
 - **HandleMaker** — design a mug or vase handle and print the parts for its two-part plaster mold
-- **SprigMaker** — turn an SVG, a PNG/JPG picture, or text into a small raised decoration (a sprig) and print its one-piece plaster mold, in standard box sizes; its Mark tab designs your maker's mark for the bottom of a piece
+- **SprigMaker** — turn an SVG, a PNG/JPG picture, or text into a small raised decoration (a sprig) and print its one-piece plaster mold, in standard box sizes, with up to four versions of it (each with its own size, height and settings) in one mold; its Mark tab designs your maker's mark for the bottom of a piece
 - **See the finished piece** — the vase, handle and sprig pages can each show the vase in 3-D with the handle and sprigs on it (sprigs drape over any texture)
 
 ## Getting Started
